@@ -333,6 +333,69 @@ export default class SSHConnection extends EventEmitter {
     }
 
     /**
+     * Set up a remote forward (RemoteForward) for Unix domain sockets or TCP
+     */
+    setupRemoteForward(config: { remoteSocketPath?: string; remoteHost?: string; remotePort?: number; localSocketPath?: string; localHost?: string; localPort?: number }): Promise<void> {
+        return this.connect().then(() => {
+            return new Promise<void>((resolve, reject) => {
+                const connectToLocal = (): net.Socket => {
+                    if (config.localSocketPath) {
+                        return net.createConnection(config.localSocketPath);
+                    } else {
+                        return net.createConnection(config.localPort!, config.localHost || '127.0.0.1');
+                    }
+                };
+
+                if (config.remoteSocketPath) {
+                    this.sshConnection!.on('unix connection', (info: { socketPath: string }, accept: () => ClientChannel, _reject: () => void) => {
+                        if (info.socketPath === config.remoteSocketPath) {
+                            const channel = accept();
+                            const local = connectToLocal();
+                            local.on('connect', () => {
+                                channel.pipe(local);
+                                local.pipe(channel);
+                            });
+                            local.on('error', () => channel.end());
+                            channel.on('error', () => local.end());
+                            channel.on('close', () => local.destroy());
+                            local.on('close', () => channel.destroy());
+                        }
+                    });
+                    (this.sshConnection! as any).openssh_forwardInStreamLocal(config.remoteSocketPath, (err: Error | undefined) => {
+                        if (err) {
+                            return reject(err);
+                        }
+                        resolve();
+                    });
+                } else if (config.remoteHost !== undefined && config.remotePort !== undefined) {
+                    this.sshConnection!.on('tcp connection' as any, (info: { destIP: string; destPort: number }, accept: () => ClientChannel, _reject: () => void) => {
+                        if (info.destPort === config.remotePort) {
+                            const channel = accept();
+                            const local = connectToLocal();
+                            local.on('connect', () => {
+                                channel.pipe(local);
+                                local.pipe(channel);
+                            });
+                            local.on('error', () => channel.end());
+                            channel.on('error', () => local.end());
+                            channel.on('close', () => local.destroy());
+                            local.on('close', () => channel.destroy());
+                        }
+                    });
+                    this.sshConnection!.forwardIn(config.remoteHost, config.remotePort, (err: Error | undefined) => {
+                        if (err) {
+                            return reject(err);
+                        }
+                        resolve();
+                    });
+                } else {
+                    reject(new Error('Invalid remote forward configuration'));
+                }
+            });
+        });
+    }
+
+    /**
      * Close the tunnel
      */
     closeTunnel(name?: string): Promise<void> {

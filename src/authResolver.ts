@@ -186,6 +186,26 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                 });
                 await this.sshConnection.connect();
 
+                // Set up remote forwards from SSH config
+                const remoteForwards = sshHostConfig['RemoteForward'] as unknown as string[] | undefined;
+                if (remoteForwards) {
+                    for (const forward of remoteForwards) {
+                        const parts = forward.trim().split(/\s+/);
+                        if (parts.length === 2) {
+                            const [remote, local] = parts;
+                            const config = this.parseForwardEndpoint(remote, local);
+                            try {
+                                await this.sshConnection.setupRemoteForward(config);
+                                this.logger.info(`Remote forward established: ${forward}`);
+                            } catch (e) {
+                                this.logger.error(`Failed to set up remote forward: ${forward}`, e);
+                            }
+                        } else {
+                            this.logger.error(`Invalid RemoteForward value: ${forward}`);
+                        }
+                    }
+                }
+
                 const envVariables: Record<string, string | null> = {};
                 if (agentForward) {
                     envVariables['SSH_AUTH_SOCK'] = null;
@@ -321,6 +341,29 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         }
 
         return new TunnelInfo(localPort, remotePortOrSocketPath, disposables);
+    }
+
+    private parseForwardEndpoint(remote: string, local: string) {
+        const parseEndpoint = (value: string) => {
+            if (value.startsWith('/') || value.startsWith('~')) {
+                return { socketPath: value };
+            }
+            const lastColon = value.lastIndexOf(':');
+            if (lastColon > 0) {
+                return { host: value.substring(0, lastColon), port: parseInt(value.substring(lastColon + 1), 10) };
+            }
+            return { host: '127.0.0.1', port: parseInt(value, 10) };
+        };
+        const r = parseEndpoint(remote);
+        const l = parseEndpoint(local);
+        return {
+            remoteSocketPath: r.socketPath,
+            remoteHost: r.host,
+            remotePort: r.port,
+            localSocketPath: l.socketPath,
+            localHost: l.host,
+            localPort: l.port,
+        };
     }
 
     private getSSHAuthHandler(sshUser: string, sshHostName: string, identityKeys: SSHKey[], preferredAuthentications: string[]) {
